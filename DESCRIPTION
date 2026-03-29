@@ -1,0 +1,28 @@
+Package: jasp2rmarkdown
+Title: Convert JASP Analysis Files to Reproducible R Markdown Reports
+Version: 0.1.0
+Authors@R: person("Gilad", "Feldman", email = "giladfel@gmail.com",
+                  role = c("aut", "cre"), comment = c(ORCID = "0000-0003-2990-8997"))
+Description: Converts JASP .jasp analysis files into reproducible R Markdown reports.
+    Extracts data and analysis configurations from .jasp files (ZIP archives containing
+    SQLite databases and JSON metadata), maps them to equivalent R code, and generates
+    formatted R Markdown documents.
+License: MIT + file LICENSE
+URL: https://github.com/giladfeldman/jasp2rmarkdown
+BugReports: https://github.com/giladfeldman/jasp2rmarkdown/issues
+Depends: R (>= 4.1.0)
+Imports:
+    jsonlite,
+    DBI,
+    RSQLite,
+    glue (>= 1.6.0),
+    stringr (>= 1.5.0),
+    rmarkdown (>= 2.20),
+    utils
+Suggests:
+    testthat (>= 3.0.0),
+    shiny
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3
+Config/testthat/edition: 3
