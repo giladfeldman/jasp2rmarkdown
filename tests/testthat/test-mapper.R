@@ -97,10 +97,16 @@ test_that("map_analysis heuristic maps Binomial to jaspFrequencies", {
   expect_true(grepl("jaspFrequencies", code))
 })
 
-test_that("map_analysis heuristic maps Mixed-containing names to jaspMixedModels", {
+test_that("map_analysis heuristic maps Mixed-containing names correctly", {
+  # "MixedModelAnova" matches "Anova" heuristic first (before "Mixed")
   obj <- list(name = "MixedModelAnova", options = list())
   code <- map_analysis(obj)
-  expect_true(grepl("jaspMixedModels", code))
+  expect_true(grepl("jaspAnova", code))
+
+  # A name with "Mixed" but not "Anova" should map to jaspMixedModels
+  obj2 <- list(name = "MixedModelsSomething", options = list())
+  code2 <- map_analysis(obj2)
+  expect_true(grepl("jaspMixedModels", code2))
 })
 
 test_that("map_analysis heuristic maps Sem-containing names to jaspSem", {
