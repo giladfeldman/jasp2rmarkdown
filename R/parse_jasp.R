@@ -64,14 +64,101 @@ read_analyses <- function(extract_dir) {
     }
   )
 
-  if (!is.null(json_content$analyses)) {
-    analyses <- lapply(json_content$analyses, function(a) {
-      if (!is.null(a$options)) a$options <- fix_options(a$options)
-      a
-    })
-    return(Filter(function(a) !is.null(a$name), analyses))
+  # If parsing failed, return early with error
+  if (!is.null(json_content$error)) {
+    return(json_content)
   }
-  return(json_content)
+
+  # Normalize to a list of analysis objects regardless of JSON format
+  raw_analyses <- normalize_analyses_json(json_content)
+
+  if (length(raw_analyses) == 0) {
+    warning("No analysis objects found in analyses.json")
+    return(list())
+  }
+
+  # Clean options and filter to valid analysis objects
+  analyses <- lapply(raw_analyses, function(a) {
+    tryCatch(
+      {
+        if (!is.list(a)) return(NULL)
+        if (!is.null(a$options)) a$options <- fix_options(a$options)
+        a
+      },
+      error = function(e) {
+        warning("Skipping malformed analysis object: ", e$message)
+        NULL
+      }
+    )
+  })
+
+  # Remove NULLs and keep only objects with a name
+  analyses <- Filter(function(a) !is.null(a) && is.list(a) && !is.null(a$name), analyses)
+
+  if (length(analyses) == 0) {
+    warning("analyses.json parsed but contained no valid analysis objects with a 'name' field")
+  }
+
+  return(analyses)
+}
+
+#' Normalize analyses.json content to a flat list of analysis objects
+#'
+#' Handles multiple JSON formats across different JASP versions:
+#' \itemize{
+#'   \item Object with "analyses" key: \code{\{analyses: [\{...\}, ...]\}}
+#'   \item Top-level array: \code{[\{name: "X", ...\}, ...]}
+#'   \item Numbered keys: \code{\{0: \{...\}, 1: \{...\}\}}
+#'   \item Single analysis object: \code{\{name: "X", options: \{...\}\}}
+#' }
+#'
+#' @param json_content Parsed JSON content (list)
+#' @return A list of analysis objects (each a named list)
+#' @keywords internal
+normalize_analyses_json <- function(json_content) {
+  if (!is.list(json_content)) {
+    warning("analyses.json content is not a list (type: ", typeof(json_content), ")")
+    return(list())
+  }
+
+  # Format 1: Object with "analyses" key (most common, JASP >= 0.15)
+  if (!is.null(json_content$analyses) && is.list(json_content$analyses)) {
+    return(json_content$analyses)
+  }
+
+  # Format 2: Top-level array of analysis objects (unnamed list)
+  if (is.null(names(json_content)) && length(json_content) > 0) {
+    # Check if first element looks like an analysis object
+    first <- json_content[[1]]
+    if (is.list(first) && !is.null(first$name)) {
+      return(json_content)
+    }
+  }
+
+  # Format 3: Numbered keys ("0", "1", "2", ...) — older JASP format
+  nms <- names(json_content)
+  if (!is.null(nms) && length(nms) > 0) {
+    numeric_keys <- grepl("^\\d+$", nms)
+    if (any(numeric_keys)) {
+      candidates <- json_content[numeric_keys]
+      # Verify they look like analysis objects
+      valid <- vapply(candidates, function(x) is.list(x) && !is.null(x$name), logical(1))
+      if (any(valid)) {
+        return(unname(candidates[valid]))
+      }
+    }
+  }
+
+  # Format 4: Single analysis object at top level
+  if (!is.null(json_content$name) && is.character(json_content$name)) {
+    return(list(json_content))
+  }
+
+  # Unknown format — warn and return empty
+  warning("Unrecognized analyses.json format (top-level keys: ",
+          paste(head(names(json_content), 5), collapse = ", "),
+          "). Please report this JASP file version.")
+  return(list())
 }
 
 #' Read data from extracted JASP directory

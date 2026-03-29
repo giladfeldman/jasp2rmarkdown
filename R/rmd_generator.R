@@ -19,6 +19,12 @@ generate_rmd <- function(jasp_path) {
   analyses <- read_analyses(temp_dir)
   data <- read_jasp_data(temp_dir)
 
+  # Handle parse errors or empty results
+  if (!is.null(analyses$error)) {
+    warning("Could not parse analyses: ", analyses$error)
+    analyses <- list()
+  }
+
   # 2. Header
   rmd <- c(
     "---",
