@@ -8,6 +8,11 @@
 #' @param jasp_path Path to the .jasp file
 #' @return Character vector of RMarkdown lines
 #' @export
+#' @examples
+#' \dontrun{
+#' rmd_lines <- generate_rmd("my_analysis.jasp")
+#' writeLines(rmd_lines, "my_analysis.Rmd")
+#' }
 generate_rmd <- function(jasp_path) {
   # 1. Parse
   temp_dir <- extract_jasp(jasp_path)

@@ -10,6 +10,11 @@
 #' @param jasp_path Path to the .jasp file
 #' @return Path to the temporary directory containing extracted files
 #' @export
+#' @examples
+#' \dontrun{
+#' temp_dir <- extract_jasp("my_analysis.jasp")
+#' list.files(temp_dir)
+#' }
 extract_jasp <- function(jasp_path) {
   if (!file.exists(jasp_path)) stop("File not found: ", jasp_path)
   temp_dir <- tempfile(pattern = "jasp_extract_")
@@ -31,6 +36,13 @@ extract_jasp <- function(jasp_path) {
 #' @param extract_dir Path to the extracted JASP directory
 #' @return List of analysis objects, each with name, title, and options
 #' @export
+#' @examples
+#' \dontrun{
+#' temp_dir <- extract_jasp("my_analysis.jasp")
+#' analyses <- read_analyses(temp_dir)
+#' length(analyses)
+#' analyses[[1]]$name
+#' }
 read_analyses <- function(extract_dir) {
   analyses_file <- file.path(extract_dir, "analyses.json")
   if (!file.exists(analyses_file)) {
@@ -72,6 +84,12 @@ read_analyses <- function(extract_dir) {
 #' @param extract_dir Path to the extracted JASP directory
 #' @return A data.frame, or NULL if no data could be extracted
 #' @export
+#' @examples
+#' \dontrun{
+#' temp_dir <- extract_jasp("my_analysis.jasp")
+#' data <- read_jasp_data(temp_dir)
+#' if (!is.null(data)) head(data)
+#' }
 read_jasp_data <- function(extract_dir) {
   # 1. Internal SQLite (Modern JASP)
   sqlite_path <- file.path(extract_dir, "internal.sqlite")

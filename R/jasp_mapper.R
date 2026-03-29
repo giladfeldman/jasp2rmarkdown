@@ -11,6 +11,13 @@
 #' @param dataset_name Name of the dataset variable in the generated R code (default: "data").
 #' @return A string containing the formatted R code.
 #' @export
+#' @examples
+#' \dontrun{
+#' temp_dir <- extract_jasp("my_analysis.jasp")
+#' analyses <- read_analyses(temp_dir)
+#' r_code <- map_analysis(analyses[[1]])
+#' cat(r_code)
+#' }
 map_analysis <- function(analysis_obj, dataset_name = "data") {
     func_name <- analysis_obj$name
     options <- analysis_obj$options

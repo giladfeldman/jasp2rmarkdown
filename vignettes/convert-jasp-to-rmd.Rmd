@@ -1,0 +1,98 @@
+---
+title: "Converting JASP Files to R Markdown"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Converting JASP Files to R Markdown}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>"
+)
+```
+
+## Overview
+
+The `jasp2rmarkdown` package converts JASP `.jasp` analysis files into
+reproducible R Markdown reports. A `.jasp` file is a ZIP archive containing
+an SQLite database (or legacy JSON) with the dataset and a JSON file
+describing the analyses performed.
+
+## The Conversion Pipeline
+
+Conversion follows three steps:
+
+1. **Parse** the `.jasp` file to extract data and analysis configurations.
+2. **Map** each JASP analysis to equivalent R code.
+3. **Generate** an R Markdown document assembling the mapped code.
+
+### Step 1: Parse
+
+`extract_jasp()` unzips the archive to a temporary directory. Then
+`read_analyses()` reads the analysis configurations and `read_jasp_data()`
+reads the dataset.
+
+```{r parse-example, eval = FALSE}
+library(jasp2rmarkdown)
+
+temp_dir <- extract_jasp("my_analysis.jasp")
+analyses <- read_analyses(temp_dir)
+data     <- read_jasp_data(temp_dir)
+
+length(analyses)
+analyses[[1]]$name
+head(data)
+```
+
+`read_jasp_data()` tries three backends in order:
+
+1. `internal.sqlite` (modern JASP, ~93% of files)
+2. `xdata.json` (legacy JSON format, ~7% of files)
+3. CSV fallback
+
+### Step 2: Map
+
+`map_analysis()` translates a single JASP analysis object into R code that
+calls the appropriate JASP R package function (e.g., `jaspTTests::TTestIndependentSamples`).
+
+```{r map-example, eval = FALSE}
+r_code <- map_analysis(analyses[[1]])
+cat(r_code)
+```
+
+The mapper includes 80+ explicit function-to-package mappings plus heuristic
+fallbacks based on the analysis name pattern.
+
+### Step 3: Generate R Markdown
+
+`generate_rmd()` wraps the entire pipeline into a single call, producing
+a character vector of R Markdown lines ready to be written to a file.
+
+```{r generate-example, eval = FALSE}
+rmd_lines <- generate_rmd("my_analysis.jasp")
+writeLines(rmd_lines, "my_analysis.Rmd")
+```
+
+The generated report includes:
+
+- YAML header with table of contents and code folding
+- Setup chunk with JASP compatibility patches
+- Data loading section
+- One analysis section per JASP analysis, with mapped R code
+
+## One-Step Conversion
+
+For most use cases, `generate_rmd()` is all you need:
+
+```{r one-step, eval = FALSE}
+library(jasp2rmarkdown)
+
+rmd_lines <- generate_rmd("my_analysis.jasp")
+writeLines(rmd_lines, "my_analysis.Rmd")
+
+# Render to HTML
+rmarkdown::render("my_analysis.Rmd")
+```
