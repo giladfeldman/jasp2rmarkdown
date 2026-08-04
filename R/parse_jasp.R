@@ -236,7 +236,77 @@ read_jasp_data <- function(extract_dir) {
     )
   }
 
-  # 3. CSV fallback
+  # 3. Legacy data.bin (pre-0.18 JASP files)
+  # Format: column-major flat binary, metadata in metadata.json, labels in xdata.json
+  data_bin <- file.path(extract_dir, "data.bin")
+  meta_json <- file.path(extract_dir, "metadata.json")
+  if (file.exists(data_bin) && file.exists(meta_json)) {
+    tryCatch({
+      meta <- jsonlite::read_json(meta_json, simplifyVector = FALSE)
+      ds <- meta$dataSet
+      row_count <- ds$rowCount
+      fields <- ds$fields
+
+      if (!is.null(row_count) && row_count > 0 && length(fields) > 0) {
+        con <- file(data_bin, "rb")
+        on.exit(close(con), add = TRUE)
+
+        df <- data.frame(row.names = seq_len(row_count))
+
+        # Read xdata.json for label mappings
+        xdata <- NULL
+        xdata_path2 <- file.path(extract_dir, "xdata.json")
+        if (file.exists(xdata_path2)) {
+          xdata <- tryCatch(jsonlite::read_json(xdata_path2, simplifyVector = FALSE),
+                            error = function(e) NULL)
+        }
+
+        for (field in fields) {
+          col_name <- field$name
+          measure <- tolower(field$measureType %||% "scale")
+          col_type <- tolower(field$type %||% "number")
+
+          if (col_type == "number" || measure == "scale") {
+            # 8-byte doubles
+            vals <- readBin(con, "double", n = row_count, size = 8, endian = "little")
+          } else {
+            # 4-byte integers (nominal, ordinal, nominalText)
+            vals <- readBin(con, "integer", n = row_count, size = 4, endian = "little")
+            # Replace int min (-2147483648) with NA
+            vals[vals == -.Machine$integer.max - 1L] <- NA_integer_
+
+            # Apply label mappings from xdata.json
+            if (!is.null(xdata) && col_name %in% names(xdata)) {
+              col_labels <- xdata[[col_name]]
+              labels_list <- col_labels$labels
+              if (!is.null(labels_list)) {
+                # Build key→label mapping
+                label_map <- list()
+                for (lbl in labels_list) {
+                  if (length(lbl) >= 2) {
+                    label_map[[as.character(lbl[[1]])]] <- as.character(lbl[[2]])
+                  }
+                }
+                if (length(label_map) > 0) {
+                  mapped <- label_map[as.character(vals)]
+                  mapped[sapply(mapped, is.null)] <- NA
+                  vals <- factor(unlist(mapped), levels = unique(unlist(label_map)))
+                }
+              }
+            }
+          }
+
+          df[[col_name]] <- vals
+        }
+
+        if (ncol(df) > 0) return(df)
+      }
+    }, error = function(e) {
+      warning("Failed to read legacy data.bin: ", e$message)
+    })
+  }
+
+  # 4. CSV fallback
   files <- list.files(extract_dir, recursive = TRUE, full.names = TRUE)
   data_csv_exact <- files[grep("/data\\.csv$", files)]
   if (length(data_csv_exact) > 0) {
@@ -255,12 +325,6 @@ read_jasp_data <- function(extract_dir) {
       },
       error = function(e) NULL
     )
-  }
-
-  # 4. Check for legacy data.bin (unsupported)
-  if (file.exists(file.path(extract_dir, "data.bin"))) {
-    warning("This JASP file uses a legacy binary data format ('data.bin') which is not supported. ",
-            "Please open and re-save this file in a newer version of JASP (0.15+) to convert it to SQLite format.")
   }
 
   return(NULL)
@@ -292,7 +356,24 @@ read_sqlite_data <- function(sqlite_path) {
     return(NULL)
   }
 
-  rawData <- DBI::dbReadTable(con, dataTableName)
+  # JASP stores a MISSING numeric cell as the text string "nan" in the
+  # Column_*_DBL / Column_*_INT fields. DBI::dbReadTable() reads such mixed
+  # real/text columns lossily — the "nan" text is coerced to 0 — silently
+  # turning missing values into real zeros (wrong N, wrong min/mean, flipped
+  # significance; e.g. Erotic "Age" Min 0 vs JASP's 18). Read every data field
+  # through a typeof() guard so any non-numeric storage class becomes SQL NULL
+  # (-> R NA) instead of a bogus 0. A single query preserves row order across
+  # columns (per-column queries could misalign without an explicit ORDER BY).
+  rawData <- local({
+    fields <- DBI::dbListFields(con, dataTableName)
+    data_fields <- fields[grepl("_(DBL|INT)$", fields)]
+    if (length(data_fields) == 0) return(DBI::dbReadTable(con, dataTableName))
+    sel <- vapply(data_fields, function(f) sprintf(
+      'CASE WHEN typeof("%s") IN (\'real\',\'integer\') THEN "%s" ELSE NULL END AS "%s"',
+      f, f, f), character(1))
+    suppressWarnings(DBI::dbGetQuery(
+      con, sprintf('SELECT %s FROM "%s"', paste(sel, collapse = ", "), dataTableName)))
+  })
   result <- data.frame(row.names = seq_len(nrow(rawData)))
 
   for (i in seq_len(nrow(columns))) {
@@ -359,5 +440,14 @@ fix_options <- function(options) {
     return(obj)
   }
   if (".meta" %in% names(options)) options[[".meta"]] <- NULL
-  return(flatten_recursive(options))
+  # Preserve the raw `syntax` field (used by Bain SEM analyses) — its sibling
+  # entries `modelOriginal` and `model` are needed by the mapper but live next
+  # to a `value` array that fix_options would otherwise unwrap, dropping them.
+  raw_syntax <- options[["syntax"]]
+  out <- flatten_recursive(options)
+  if (!is.null(raw_syntax) && is.list(raw_syntax) &&
+      "modelOriginal" %in% names(raw_syntax)) {
+    out[["syntax"]] <- raw_syntax
+  }
+  return(out)
 }

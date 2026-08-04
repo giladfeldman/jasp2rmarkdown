@@ -77,6 +77,8 @@ test_that("fix_options removes .meta and flattens types/value wrappers", {
 })
 
 test_that("map_analysis produces R code string", {
+  # Current design emits jmv:: code (not JASP-internal jaspDescriptives) — see
+  # the design note at the top of test-mapper.R.
   analysis_obj <- list(
     name = "Descriptives",
     options = list(
@@ -88,8 +90,8 @@ test_that("map_analysis produces R code string", {
   code <- map_analysis(analysis_obj)
   expect_true(is.character(code))
   expect_true(nchar(code) > 0)
-  expect_true(grepl("jaspDescriptives", code))
-  expect_true(grepl("Descriptives", code))
+  expect_true(grepl("jmv::descriptives", code))
+  expect_true(grepl('vars = c\\("var1", "var2"\\)', code))
 })
 
 test_that("generate_rmd returns character vector of Rmd lines", {

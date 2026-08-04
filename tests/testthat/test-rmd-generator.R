@@ -1,5 +1,18 @@
 # tests/testthat/test-rmd-generator.R
 # Comprehensive tests for JASP generate_rmd()
+#
+# DESIGN NOTE (2026-06-15): generate_rmd() was rewritten alongside the mapper
+# (commit 7f07aa8) to produce a jmv-based, self-contained document. It no longer
+# loads JASP-internal packages (library(jaspBase), load_if_exists(jaspTTests),
+# the runWrappedAnalysis/jaspSyntax compatibility patches) nor embeds the
+# original JASP index.html — that whole machinery existed to RUN JASP-internal
+# analyses, which segfault outside JASP Desktop. The current document instead:
+#   - loads jmv (+ conditional BayesFactor/metafor/lavaan/lme4/psych),
+#   - has a "## Data Overview" section that read.csv()s data.csv,
+#   - emits one results='asis' analysis chunk per analysis, each wrapped in
+#     tryCatch + s2r_render_tables, with the jmv/standard-R code inside,
+#   - uses theme: lumen, code_folding: hide.
+# These tests assert that current contract.
 
 test_that("generate_rmd returns character vector", {
   jasp_file <- system.file("testdata", "interrater_shrout_fleiss.jasp",
@@ -46,8 +59,8 @@ test_that("generate_rmd includes setup chunk with knitr options", {
   expect_true(any(grepl("```\\{r setup", rmd)))
   expect_true(any(grepl("knitr::opts_chunk\\$set", rmd)))
 
-  # Should load jaspBase
-  expect_true(any(grepl("library\\(jaspBase\\)", rmd)))
+  # Should load jmv (the rewrite uses jmv, not JASP-internal packages)
+  expect_true(any(grepl("library\\(jmv\\)", rmd)))
 })
 
 test_that("generate_rmd includes data loading section", {
@@ -57,7 +70,7 @@ test_that("generate_rmd includes data loading section", {
 
   rmd <- generate_rmd(jasp_file)
 
-  expect_true(any(grepl("Data Loading", rmd)))
+  expect_true(any(grepl("Data Overview", rmd)))
   expect_true(any(grepl("read\\.csv", rmd)))
   expect_true(any(grepl("data\\.csv", rmd)))
 })
@@ -78,54 +91,59 @@ test_that("generate_rmd creates code chunks for analyses", {
   expect_true(any(grepl("error=TRUE", rmd)))
 })
 
-test_that("generate_rmd wraps analysis in null-data check", {
+test_that("generate_rmd wraps each analysis chunk in tryCatch error handling", {
   jasp_file <- system.file("testdata", "interrater_shrout_fleiss.jasp",
                            package = "jasp2rmarkdown")
   skip_if(jasp_file == "", "Test .jasp file not found in inst/testdata")
 
   rmd <- generate_rmd(jasp_file)
 
-  # Analyses should be guarded by null check
-  expect_true(any(grepl("if \\(!is\\.null\\(data\\)\\)", rmd)))
-  expect_true(any(grepl("Skipping analysis execution", rmd)))
+  # The rewrite guards each analysis with tryCatch + a printed "Analysis error:"
+  # message (replacing the old if (!is.null(data)) / "Skipping" null-data guard),
+  # so a failing analysis surfaces its error inline instead of aborting the knit.
+  expect_true(any(grepl("tryCatch\\(\\{", rmd)))
+  expect_true(any(grepl("\\*\\*Analysis error:\\*\\*", rmd)))
 })
 
-test_that("generate_rmd includes JASP compatibility patches", {
+test_that("generate_rmd setup chunk sets error=TRUE so knitting never aborts", {
   jasp_file <- system.file("testdata", "interrater_shrout_fleiss.jasp",
                            package = "jasp2rmarkdown")
   skip_if(jasp_file == "", "Test .jasp file not found in inst/testdata")
 
   rmd <- generate_rmd(jasp_file)
 
-  # Should include runWrappedAnalysis patch
-  expect_true(any(grepl("runWrappedAnalysis", rmd)))
-
-  # Should include jaspSyntax compatibility
-  expect_true(any(grepl("jaspSyntax", rmd)))
+  # The rewrite no longer injects JASP-internal compatibility patches
+  # (runWrappedAnalysis / jaspSyntax) because it does not call JASP packages.
+  # Resilience now comes from chunk-level error=TRUE + per-chunk tryCatch.
+  expect_true(any(grepl("error = TRUE", rmd)))
+  expect_false(any(grepl("runWrappedAnalysis", rmd)))
 })
 
-test_that("generate_rmd includes original JASP output section", {
+test_that("generate_rmd includes s2r table-rendering helpers chunk", {
   jasp_file <- system.file("testdata", "interrater_shrout_fleiss.jasp",
                            package = "jasp2rmarkdown")
   skip_if(jasp_file == "", "Test .jasp file not found in inst/testdata")
 
   rmd <- generate_rmd(jasp_file)
 
-  expect_true(any(grepl("Original JASP Output", rmd)))
-  expect_true(any(grepl("index\\.html", rmd)))
+  # The rewrite embeds self-contained HTML table-rendering helpers instead of
+  # the old "Original JASP Output" (index.html) benchmark section.
+  expect_true(any(grepl("```\\{r s2r-helpers", rmd)))
+  expect_true(any(grepl("s2r_render_tables", rmd)))
 })
 
-test_that("generate_rmd includes load_if_exists helpers for JASP packages", {
+test_that("generate_rmd loads jmv and conditional analysis packages", {
   jasp_file <- system.file("testdata", "interrater_shrout_fleiss.jasp",
                            package = "jasp2rmarkdown")
   skip_if(jasp_file == "", "Test .jasp file not found in inst/testdata")
 
   rmd <- generate_rmd(jasp_file)
 
-  expect_true(any(grepl("load_if_exists", rmd)))
-  expect_true(any(grepl("jaspDescriptives", rmd)))
-  expect_true(any(grepl("jaspTTests", rmd)))
-  expect_true(any(grepl("jaspAnova", rmd)))
+  # Replaces the old load_if_exists(jaspDescriptives/jaspTTests/jaspAnova) block.
+  # jmv is always loaded; this fixture's Intraclass Correlation pulls in psych.
+  expect_true(any(grepl("library\\(jmv\\)", rmd)))
+  expect_false(any(grepl("load_if_exists", rmd)))
+  expect_true(any(grepl("psych", rmd)))
 })
 
 test_that("generate_rmd includes toc and theme in YAML", {
@@ -136,9 +154,9 @@ test_that("generate_rmd includes toc and theme in YAML", {
   rmd <- generate_rmd(jasp_file)
 
   expect_true(any(grepl("toc: true", rmd)))
-  expect_true(any(grepl("theme: united", rmd)))
-  expect_true(any(grepl("code_folding: show", rmd)))
-  expect_true(any(grepl("code_download: true", rmd)))
+  # The rewrite uses the lumen theme and hides folded code by default.
+  expect_true(any(grepl("theme: lumen", rmd)))
+  expect_true(any(grepl("code_folding: hide", rmd)))
 })
 
 test_that("generate_rmd errors on non-existent file", {

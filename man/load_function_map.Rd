@@ -2,15 +2,21 @@
 % Please edit documentation in R/jasp_mapper.R
 \name{load_function_map}
 \alias{load_function_map}
-\title{Load JASP function map from CSV}
+\title{Load the bundled JASP function map (Package, Function)}
 \usage{
 load_function_map()
 }
 \value{
-A data.frame with columns Package and Function
+A data.frame with columns \code{Package} and \code{Function} (empty if the CSV
+is unavailable, e.g. during development before the package is installed).
 }
 \description{
-Reads the jasp_function_map.csv from inst/extdata which contains
-Package,Function mappings for all known JASP analysis functions.
+Reads \code{inst/extdata/jasp_function_map.csv}, the catalogue of every known JASP
+analysis function and the JASP-internal package it lives in. The jmv-based
+mapper no longer dispatches through this table (it segfaulted to call those
+packages outside JASP Desktop), but the catalogue is still a bundled reference
+asset -- e.g. for cross-checking which JASP analyses exist and confirming a
+name is a genuine JASP analysis rather than a typo. Kept as an internal
+accessor so the asset stays reachable and validated.
 }
 \keyword{internal}

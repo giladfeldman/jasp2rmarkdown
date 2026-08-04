@@ -14,11 +14,6 @@ Character vector of RMarkdown lines
 }
 \description{
 Parses a .jasp file, extracts data and analysis configurations,
-maps analyses to R code, and generates a formatted R Markdown document.
-}
-\examples{
-\dontrun{
-rmd_lines <- generate_rmd("my_analysis.jasp")
-writeLines(rmd_lines, "my_analysis.Rmd")
-}
+maps analyses to jmv/BayesFactor/standard R code, and generates
+a formatted R Markdown document that can be knitted to HTML.
 }

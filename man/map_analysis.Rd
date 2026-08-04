@@ -2,28 +2,20 @@
 % Please edit documentation in R/jasp_mapper.R
 \name{map_analysis}
 \alias{map_analysis}
-\title{Map JASP analysis object to R function call}
+\title{Map JASP analysis object to R code (jmv / BayesFactor / standard R)}
 \usage{
 map_analysis(analysis_obj, dataset_name = "data")
 }
 \arguments{
-\item{analysis_obj}{Analysis object parsed from analyses.json. Contains \code{name} and \code{options}.}
+\item{analysis_obj}{Analysis object parsed from analyses.json}
 
-\item{dataset_name}{Name of the dataset variable in the generated R code (default: "data").}
+\item{dataset_name}{Name of the dataset variable in the generated R code}
 }
 \value{
-A string containing the formatted R code.
+A string containing the formatted R code
 }
 \description{
-Translates a JASP analysis definition (name + options) into executable R code.
-Handles the complexity of JASP package organization, where functions often move
-between packages (e.g., from jaspBase to jaspMetaAnalysis).
-}
-\examples{
-\dontrun{
-temp_dir <- extract_jasp("my_analysis.jasp")
-analyses <- read_analyses(temp_dir)
-r_code <- map_analysis(analyses[[1]])
-cat(r_code)
-}
+Translates a JASP analysis definition (name + options) into executable R code
+using jmv, BayesFactor, or standard R packages instead of JASP's internal
+packages (which segfault outside JASP Desktop).
 }

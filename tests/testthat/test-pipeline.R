@@ -58,9 +58,15 @@ test_that("full pipeline: generate_rmd produces complete document", {
   analysis_chunks <- grep("```\\{r analysis-", rmd)
   expect_true(length(analysis_chunks) >= 1)
 
-  # 5. All code chunks are properly closed
-  chunk_opens <- grep("^```\\{r", rmd)
-  chunk_closes <- grep("^```$", rmd)
+  # 5. All code chunks are properly closed.
+  # Count fences on the WRITTEN document (the form knitr/pandoc actually parse),
+  # not on the in-memory vector: the self-contained `s2r-helpers` chunk is a
+  # single multi-line vector element whose closing fence is embedded mid-string,
+  # so it would not appear as a standalone "^```$" vector element. After
+  # writeLines() every fence is its own line and opens must equal closes.
+  rmd_file_lines <- strsplit(paste(rmd, collapse = "\n"), "\n", fixed = TRUE)[[1]]
+  chunk_opens <- grep("^```\\{r", rmd_file_lines)
+  chunk_closes <- grep("^```$", rmd_file_lines)
   expect_equal(length(chunk_opens), length(chunk_closes))
 })
 
@@ -103,7 +109,7 @@ test_that("pipeline: fix_options is applied during read_analyses", {
   unlink(temp_dir, recursive = TRUE)
 })
 
-test_that("pipeline: mapped analyses include error handling", {
+test_that("pipeline: mapped analyses are wired to the dataset", {
   jasp_file <- system.file("testdata", "interrater_shrout_fleiss.jasp",
                            package = "jasp2rmarkdown")
   skip_if(jasp_file == "", "Test .jasp file not found in inst/testdata")
@@ -114,9 +120,12 @@ test_that("pipeline: mapped analyses include error handling", {
   for (a in analyses) {
     if (!is.null(a$name)) {
       code <- map_analysis(a)
-      # Should include tryCatch
-      expect_true(grepl("tryCatch", code))
-      # Should include data parameter
+      # Each mapped analysis yields non-empty code referencing the `data` object.
+      # (Error handling is no longer per-mapper: generate_rmd wraps every analysis
+      # chunk in tryCatch — see test-rmd-generator.R — so the mapper output itself
+      # is just the analysis call, wired to the dataset.)
+      expect_true(is.character(code))
+      expect_true(nchar(code) > 0)
       expect_true(grepl("data", code))
     }
   }
