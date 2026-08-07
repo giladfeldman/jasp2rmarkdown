@@ -1578,19 +1578,37 @@ map_robust_bayesian_meta <- function(options, ds) {
     "  # NOTE: this is NOT equivalent to RoBMA-PSMA \u2014 it lacks PET-PEESE / selection-model\n",
     "  # bias components \u2014 but produces a comparable averaged effect estimate.\n",
     "  message('RoBMA unavailable or failed at runtime; falling back to metaBMA::meta_bma() approximation.')\n",
+    # The substituted engine must be named IN THE REPORT. message() is
+    # swallowed by the generated setup chunk (message = FALSE), so before this
+    # the page showed a 'Robust Bayesian Meta-Analysis' section carrying
+    # metaBMA numbers with no indication a different method produced them
+    # (2026-08-04 Sonnet canary audit on the Acculturation item).
+    "  cat('## Bayesian Model Averaging (metaBMA fallback \u2014 NOT RoBMA-PSMA)\\n\\n')\n",
+    "  cat('> **Engine substituted.** RoBMA was unavailable or its fit failed, so these\\n')\n",
+    "  cat('> results come from `metaBMA::meta_bma()`, a plain Bayesian model average\\n')\n",
+    "  cat('> **without** the PET-PEESE / selection-model publication-bias components of\\n')\n",
+    "  cat('> RoBMA-PSMA. The pooled estimate and Bayes factors are therefore NOT\\n')\n",
+    "  cat(\"> comparable to JASP's RoBMA output. Install RoBMA to reproduce it.\\n\\n\")\n",
     "  .y_col <- ", ds, "[[\"", es_col, "\"]]\n",
     "  .se_col <- ", ds, "[[\"", se_col, "\"]]\n",
     "  bma_fit <- metaBMA::meta_bma(y = .y_col, SE = .se_col, silent_stan = TRUE)\n",
     "  s2r_console(bma_fit)\n",
     "} else if (!robma_ok) {\n",
     "  message('Install RoBMA for Robust Bayesian Meta-Analysis: install.packages(\"RoBMA\")')\n",
+    "  cat('## Robust Bayesian Meta-Analysis \u2014 not run\\n\\n')\n",
+    "  cat('> The RoBMA package is not installed, so this analysis produced no results.\\n\\n')\n",
     "}"
   )
 }
 
 map_selection_models <- function(options, ds) {
-  # JASP "Selection Models" (publication-bias). Map onto weightr::weightfunct,
-  # which takes the effect estimate + variance and a vector of step cutoffs.
+  # JASP "Selection Models" (publication bias), fitted through
+  # weightr::weightfunct -- the engine JASP itself uses. The table layout,
+  # the joining of sparse p-value intervals, and the observed-information SEs
+  # are all handled by s2r_selection_models() in rmd_generator.R; see the long
+  # comment there for the four conventions that must ALL be right, and why an
+  # earlier metafor/Fisher-z/REML rendering reported an adjusted random-effects
+  # p of .100 where JASP reports .055.
   measures <- safe_opt(options, "measures", "correlation")
   if (is.list(measures) && length(measures) >= 1) measures <- as.character(measures[[1]])
   measure <- as.character(measures)
@@ -1628,24 +1646,51 @@ map_selection_models <- function(options, ds) {
     one_sided <- num_vals
   }
   one_sided <- sort(unique(one_sided))
-  cutoffs_code <- if (length(one_sided) == 1) {
-    paste0("c(", format(one_sided, nsmall = 0, scientific = FALSE), ")")
-  } else {
-    paste0("c(", paste(format(one_sided, nsmall = 0, scientific = FALSE), collapse = ", "), ")")
-  }
-  steps_arg <- if (twosided) "steps = NA" else "steps = NA"  # weightr handles both
+  # Format each cutoff independently: format() on a vector pads to a common
+  # width, which would emit c(0.025, 0.050).
+  cutoffs_code <- paste0("c(", paste(vapply(one_sided, format, character(1),
+                                            scientific = FALSE),
+                                     collapse = ", "), ")")
+
+  # JASP joins p-value intervals holding too few effect sizes before fitting;
+  # which cutoffs survive depends on the DATA, so the join happens at render
+  # time inside s2r_selection_models().
+  auto_join <- isTRUE(safe_opt(options, "modelAutomaticallyJoinPValueIntervals", TRUE))
+
+  # transformCorrelationsTo drives the ANALYSIS SCALE, not just the display.
+  # "cohensD" (JASP's default for correlations) means the weight-function model
+  # is fitted on Cohen's d and only the printed table is back-transformed to rho.
+  transform_to <- tolower(as.character(
+    safe_opt(options, "transformCorrelationsTo", "cohensD")))
 
   # Build effect/variance derivation. We support correlation->Fisher's z and
   # generic yi/vi (already-converted) cases.
+  back_tf <- "none"
   derive_block <- if (tolower(measure) %in% c("correlation", "cor", "zcor", "fisher")) {
     if (!is.null(es_col) && !is.null(n_col)) {
-      paste0(
-        "  # Convert correlations to Fisher's z (variance = 1/(n-3))\n",
-        "  .ri <- ", ds, "[[\"", es_col, "\"]]\n",
-        "  .ni <- ", ds, "[[\"", n_col, "\"]]\n",
-        "  .yi <- atanh(.ri)\n",
-        "  .vi <- 1 / (.ni - 3)\n"
-      )
+      if (transform_to %in% c("cohensd", "cohens_d", "d")) {
+        # JASP fits the weight-function model on Cohen's d and back-transforms
+        # only for display. `n` is TOTAL N and the variance below assumes two
+        # equal-sized groups -- the convention JASP uses for correlations.
+        back_tf <- "cohensD_to_r"
+        paste0(
+          "  # transformCorrelationsTo = 'cohensD': fit on d, report rho.\n",
+          "  # d = 2r/sqrt(1-r^2);  v = 4/n + d^2/(2n)   (n = total N)\n",
+          "  .ri <- ", ds, "[[\"", es_col, "\"]]\n",
+          "  .ni <- ", ds, "[[\"", n_col, "\"]]\n",
+          "  .di <- 2 * .ri / sqrt(1 - .ri^2)\n",
+          "  .yi <- .di\n",
+          "  .vi <- 4 / .ni + .di^2 / (2 * .ni)\n"
+        )
+      } else {
+        paste0(
+          "  # Convert correlations to Fisher's z (variance = 1/(n-3))\n",
+          "  .ri <- ", ds, "[[\"", es_col, "\"]]\n",
+          "  .ni <- ", ds, "[[\"", n_col, "\"]]\n",
+          "  .yi <- atanh(.ri)\n",
+          "  .vi <- 1 / (.ni - 3)\n"
+        )
+      }
     } else if (!is.null(es_col) && !is.null(se_col)) {
       paste0(
         "  .yi <- ", ds, "[[\"", es_col, "\"]]\n",
@@ -1676,42 +1721,18 @@ map_selection_models <- function(options, ds) {
     paste0("  .yi <- ", ds, "[[\"", es_col, "\"]]\n", se_block)
   }
 
-  # alternative: weightr/selmodel direction. JASP's "two-sided selection" maps
-  # cutoffs as halved one-sided values, so the underlying selection model is a
-  # one-sided ('greater') step function on the (one-sided) p-values we computed.
-  alt_arg <- "'greater'"
-
-  # JASP shows BOTH a Fixed-Effects estimates table and a Random-Effects
-  # estimates table by default (inferenceFixedEffectsMeanEstimatesTable=TRUE,
-  # inferenceRandomEffectsMeanEstimatesTable=TRUE). Reproduce both to match the
-  # JASP report layout. Use metafor as the primary backend (this is what
-  # jaspMetaAnalysis itself uses); fall back to weightr only if metafor is
-  # unavailable.
+  # JASP shows BOTH a Fixed-Effects and a Random-Effects estimates table by
+  # default (inferenceFixedEffectsMeanEstimatesTable /
+  # inferenceRandomEffectsMeanEstimatesTable). s2r_selection_models() emits both,
+  # the Test of Publication Bias, and JASP's "cutoffs actually used" footnote.
+  #
+  # The one-sided ('greater') direction is implicit: the two-sided cutoffs were
+  # halved above, so the step function runs on one-sided p-values.
   paste0(
-    "if (requireNamespace('metafor', quietly=TRUE)) {\n",
     derive_block,
-    "  cat('\\n## Selection Models \u2014 Fixed Effects\\n')\n",
-    "  rma_fe <- metafor::rma(yi = .yi, vi = .vi, method = 'FE')\n",
-    "  s2r_console(rma_fe)\n",
-    "  sel_fe <- metafor::selmodel(rma_fe, type = 'stepfun', steps = ", cutoffs_code, ", alternative = ", alt_arg, ")\n",
-    "  s2r_console(sel_fe)\n",
-    "  cat('\\n## Selection Models \u2014 Random Effects (REML)\\n')\n",
-    "  rma_re <- metafor::rma(yi = .yi, vi = .vi, method = 'REML')\n",
-    "  s2r_console(rma_re)\n",
-    "  sel_re <- metafor::selmodel(rma_re, type = 'stepfun', steps = ", cutoffs_code, ", alternative = ", alt_arg, ")\n",
-    "  s2r_console(sel_re)\n",
-    "} else if (requireNamespace('weightr', quietly=TRUE)) {\n",
-    derive_block,
-    "  sm_fit <- weightr::weightfunct(\n",
-    "    effect = .yi,\n",
-    "    v = .vi,\n",
-    "    steps = ", cutoffs_code, ",\n",
-    "    table = TRUE\n",
-    "  )\n",
-    "  s2r_console(sm_fit)\n",
-    "} else {\n",
-    "  message('Install metafor for selection-model publication bias: install.packages(\"metafor\")')\n",
-    "}"
+    "s2r_selection_models(.yi, .vi, cutoffs = ", cutoffs_code,
+    ", auto_join = ", if (auto_join) "TRUE" else "FALSE",
+    ", back_transform = \"", back_tf, "\")\n"
   )
 }
 
@@ -2181,7 +2202,32 @@ map_bain_sem <- function(options, ds) {
       "    # so BF.u/BF.c match JASP's reported numbers.\n",
       "    bain_result <- bain::bain(fit, hypothesis = .hyp_rewritten, standardize = TRUE)\n",
       "    s2r_console(bain_result)\n",
-      "    s2r_console(summary(bain_result, ci = 0.95))\n",
+      "    # JASP also displays the pairwise Bayes Factor Matrix, which\n",
+      "    # print.bain() never emits (2026-08-04 Sonnet canary audit finding).\n",
+      "    .bfm <- bain_result$BFmatrix\n",
+      "    if (!is.null(.bfm)) {\n",
+      "      cat('\\n#### Bayes Factor Matrix\\n\\n')\n",
+      "      s2r_render_tables(data.frame(Hypothesis = rownames(.bfm),\n",
+      "                                   as.data.frame(.bfm), check.names = FALSE))\n",
+      "    }\n",
+      "    # JASP's Coefficients-for-Parameters table shows N | Mean | SE |\n",
+      "    # Lower | Upper. summary.bain() returns Parameter/n/Estimate/lb/ub\n",
+      "    # with no SE field, but bain's credible interval is the normal\n",
+      "    # approximation Estimate +/- z*SE, so SE recovers exactly from the\n",
+      "    # bounds (verified against the JASP gold: derived 0.0344 vs displayed\n",
+      "    # .034). Render as a real table, not a console dump.\n",
+      "    .bain_sum <- summary(bain_result, ci = 0.95)\n",
+      "    if (is.data.frame(.bain_sum) && all(c(\"lb\", \"ub\") %in% names(.bain_sum))) {\n",
+      "      .bain_sum$SE <- (.bain_sum$ub - .bain_sum$lb) / (2 * stats::qnorm(0.975))\n",
+      "      .ord <- c(setdiff(names(.bain_sum), c(\"SE\", \"lb\", \"ub\")), \"SE\", \"lb\", \"ub\")\n",
+      "      .bain_sum <- .bain_sum[, .ord, drop = FALSE]\n",
+      "    }\n",
+      "    cat('\\n#### Coefficients for Parameters\\n\\n')\n",
+      "    s2r_render_tables(.bain_sum)\n",
+      "    # Without this NULL the last value flows into .res and\n",
+      "    # s2r_render_tables(.res) renders the coefficients table a SECOND\n",
+      "    # time (2026-08-04 audit finding).\n",
+      "    invisible(NULL)\n",
       "  } else {\n",
       "    message('Install bain for informative-hypothesis tests: install.packages(\"bain\")')\n",
       "  }\n"

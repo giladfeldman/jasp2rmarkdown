@@ -219,10 +219,213 @@ s2r_console <- function(x) {
   invisible(x)
 }
 
+# --- JASP "Selection Models" (publication bias) ------------------------------
+# JASP fits Vevea & Hedges weight-function models through weightr::weightfunct.
+# Reproducing its PUBLISHED numbers requires four things that are each easy to
+# get wrong. All four were verified against the .jasp gold for the round-1
+# corpus item "Acculturation Mismatch and Intergenerational Cultural Conflict"
+# (k = 18), where the reproduction now matches every cell to 9 decimals:
+#
+#   1. THE ANALYSIS SCALE. With transformCorrelationsTo = "cohensD", JASP fits
+#      on Cohen's d (d = 2r/sqrt(1-r^2), v = 4/n + d^2/(2n)) -- NOT Fisher's z.
+#   2. ML via weightr's joint optimiser -- not metafor's REML.
+#   3. SEs from the INVERTED OBSERVED INFORMATION (weightr's optim hessian).
+#      metafor's analytic 1/sqrt(sum(w)) is 0.59% smaller here because the
+#      observed (mu, tau^2) information is not block-diagonal (H[mu,tau2]=-30.4).
+#   4. The cutoffs actually USED, after JASP joins sparse p-value intervals.
+#
+# Fitting on Fisher's z with metafor/REML and un-joined cutoffs produced an
+# adjusted random-effects p of .100 where JASP reports .055 -- a flip across the
+# .05 interpretation boundary. Regression-tested in test-selection-models.R.
+#
+# There is deliberately NO fallback to a different engine: substituting metafor
+# here is what produced the original wrong number, and a fallback that prints
+# plausible-but-different estimates under the same heading is worse than no
+# estimates at all (portfolio rule: no unlabelled substitution).
+
+# Drop the cutoff bounding the least-populated p-value interval until every
+# interval holds at least `min_n` effect sizes -- JASP's
+# modelAutomaticallyJoinPValueIntervals. The threshold matches weightr's own
+# "three or fewer effect sizes" warning (so min_n = 4).
+#
+# HONEST SCOPE: this rule is inferred from a SINGLE observed case -- one-sided
+# bins 14/1/3 for cutoffs (.025, .05), which JASP collapsed to {.025}. That case
+# does not identify the merge DIRECTION. The cutoffs actually used are therefore
+# always printed (as JASP prints them in its own footnote), so a divergence from
+# JASP is visible in the report rather than silent.
+.s2r_join_p_intervals <- function(p, cutoffs, min_n = 4L) {
+  cutoffs <- sort(unique(cutoffs[cutoffs > 0 & cutoffs < 1]))
+  while (length(cutoffs)) {
+    cnt <- as.integer(table(cut(p, breaks = c(0, cutoffs, 1), include.lowest = TRUE)))
+    if (all(cnt >= min_n)) break
+    i <- which.min(cnt)
+    cutoffs <- cutoffs[-min(i, length(cutoffs))]
+  }
+  cutoffs
+}
+
+s2r_selection_models <- function(yi, vi, cutoffs, auto_join = TRUE,
+                                 back_transform = "none") {
+  note <- function(...) cat("\n> ", ..., "\n\n", sep = "")
+
+  keep <- is.finite(yi) & is.finite(vi) & vi > 0
+  if (any(!keep)) {
+    note("**Note.** ", sum(!keep), " effect size(s) excluded (missing value or ",
+         "non-positive sampling variance).")
+  }
+  yi <- yi[keep]; vi <- vi[keep]
+  k <- length(yi)
+
+  if (!requireNamespace("weightr", quietly = TRUE)) {
+    note("**Selection models not run.** The `weightr` package -- the engine JASP ",
+         "uses for this analysis -- is not available in this environment. No ",
+         "estimates are shown, because substituting a different model would ",
+         "produce numbers that are not comparable to JASP's.")
+    return(invisible(NULL))
+  }
+  if (k < 4L) {
+    note("**Selection model not estimable.** Only ", k, " usable effect size(s).")
+    return(invisible(NULL))
+  }
+
+  p1 <- stats::pnorm(yi / sqrt(vi), lower.tail = FALSE)
+  requested <- sort(unique(cutoffs[cutoffs > 0 & cutoffs < 1]))
+  used <- if (auto_join) .s2r_join_p_intervals(p1, requested) else requested
+
+  if (!length(used)) {
+    note("**Selection model not estimable.** After joining sparse p-value ",
+         "intervals, no cutoff retains enough effect sizes to identify a ",
+         "selection weight (one-sided p-values are all on one side of every ",
+         "requested cutoff). Unadjusted estimates are not shown here because ",
+         "they would invite comparison against an adjusted model that does not exist.")
+    return(invisible(NULL))
+  }
+
+  # With auto_join on, the join guarantees this; it can only bite when JASP had
+  # modelAutomaticallyJoinPValueIntervals switched off.
+  bin_n <- as.integer(table(cut(p1, breaks = c(0, used, 1), include.lowest = TRUE)))
+  if (any(bin_n < 4L)) {
+    note("**Caution.** A p-value interval holds fewer than four effect sizes ",
+         "(counts: ", paste(bin_n, collapse = ", "), "). `weightr` does not check ",
+         "optimiser convergence in this regime, so the adjusted estimates below ",
+         "can be unstable even when they look reasonable.")
+  }
+
+  tf <- if (identical(back_transform, "cohensD_to_r")) {
+    list(est = function(x) x / sqrt(x^2 + 4),
+         se  = function(x, s) s * 4 / (x^2 + 4)^1.5,
+         lab = "Mean Estimates (rho)")
+  } else {
+    list(est = function(x) x, se = function(x, s) s, lab = "Mean Estimates")
+  }
+
+  fit_side <- function(fe) {
+    tryCatch({
+      w <- weightr::weightfunct(effect = yi, v = vi, steps = c(used, 1), fe = fe)
+      idx <- if (fe) 1L else 2L
+      grab <- function(m) {
+        # weightr::weightfunct never inspects optim's $convergence and computes
+        # SEs unconditionally, so a line-search failure (code 52) can return a
+        # perfectly ordinary-looking finite SE that is nonetheless garbage --
+        # confirmed empirically on k=3 fits during cross-model review
+        # (2026-08-07), where nothing in the NUMBERS distinguished a failed run
+        # from a good one. Refuse the fit rather than print it.
+        conv <- if (is.null(m$convergence)) 0L else as.integer(m$convergence)[1]
+        if (!identical(conv, 0L)) {
+          return(list(est = NA_real_, se = NA_real_, nll = NA_real_, conv = conv))
+        }
+        se <- tryCatch({
+          v <- diag(solve(m$hessian))
+          if (length(v) < idx || !is.finite(v[idx]) || v[idx] <= 0) NA_real_ else sqrt(v[idx])
+        }, error = function(e) NA_real_)
+        list(est = m$par[idx], se = se, nll = m$value, conv = conv)
+      }
+      list(unadj = grab(w[[1]]), adj = grab(w[[2]]))
+    }, error = function(e) list(err = conditionMessage(e)))
+  }
+
+  row_of <- function(g, type) {
+    if (is.null(g) || !is.finite(g$est) || !is.finite(g$se) || g$se <= 0) {
+      return(data.frame(` ` = type, Estimate = NA_real_, `Standard Error` = NA_real_,
+                        z = NA_real_, p = NA_real_, Lower = NA_real_, Upper = NA_real_,
+                        check.names = FALSE))
+    }
+    z  <- g$est / g$se
+    ci <- g$est + c(-1, 1) * stats::qnorm(0.975) * g$se
+    data.frame(` ` = type,
+               Estimate = tf$est(g$est), `Standard Error` = tf$se(g$est, g$se),
+               z = z, p = 2 * stats::pnorm(-abs(z)),
+               Lower = tf$est(ci[1]), Upper = tf$est(ci[2]), check.names = FALSE)
+  }
+
+  emit <- function(res, heading) {
+    cat("\n\n#### ", heading, "\n", sep = "")
+    if (!is.null(res$err)) {
+      note("**Not estimable.** `weightr::weightfunct()` failed: ", res$err,
+           ". No estimates are shown.")
+      return(NULL)
+    }
+    tab <- rbind(row_of(res$unadj, "Unadjusted"), row_of(res$adj, "Adjusted"))
+    if (all(is.na(tab$Estimate))) {
+      note("**Not estimable.** The optimiser did not return a usable ",
+           "variance-covariance matrix, so no estimates are shown.")
+      return(NULL)
+    }
+    if (any(is.na(tab$Estimate))) {
+      note("**Note.** No estimate is shown for: ",
+           paste(tab[[1]][is.na(tab$Estimate)], collapse = ", "),
+           " -- the optimiser did not converge, or returned an unusable ",
+           "variance-covariance matrix.")
+    }
+    cat("\n", knitr::kable(tab, format = "html", escape = FALSE, digits = 4,
+                           row.names = FALSE,
+                           table.attr = "class=\"s2r-table\""), "\n", sep = "")
+    lrt <- NA_real_
+    if (is.finite(res$unadj$nll) && is.finite(res$adj$nll)) {
+      cand <- 2 * (res$unadj$nll - res$adj$nll)
+      if (is.finite(cand) && cand >= 0) {
+        lrt <- cand
+        cat("\nTest of publication bias: ChiSq = ", format(round(lrt, 4)),
+            ", df = ", length(used), ", p = ",
+            format.pval(stats::pchisq(lrt, df = length(used), lower.tail = FALSE),
+                        digits = 3, eps = 0.001), "\n", sep = "")
+      }
+    }
+    list(table = tab, lrt = lrt)
+  }
+
+  cat("\n\n### Selection Models --- ", tf$lab, "\n", sep = "")
+
+  # JASP's "Model Tests" collection opens with the heterogeneity test. Q is the
+  # fixed-effects weighted residual sum of squares, so it is computed on the
+  # ANALYSIS scale (Cohen's d here) -- on Fisher's z it comes out 73.58 against
+  # JASP's 75.50, which was open finding #2.
+  w_fe  <- 1 / vi
+  mu_fe <- sum(w_fe * yi) / sum(w_fe)
+  Q     <- sum(w_fe * (yi - mu_fe)^2)
+  cat("\n\n#### Test of Heterogeneity\n")
+  cat("\nQ = ", format(round(Q, 4)), ", df = ", k - 1L, ", p = ",
+      format.pval(stats::pchisq(Q, df = k - 1L, lower.tail = FALSE),
+                  digits = 3, eps = 0.001), "\n", sep = "")
+
+  res_fe <- emit(fit_side(TRUE),  "Fixed Effects Estimates")
+  res_re <- emit(fit_side(FALSE), "Random Effects Estimates")
+
+  cat("\n*Only the following one-sided p-value cutoffs were used: ",
+      paste(format(used, scientific = FALSE), collapse = ", "), ".*\n", sep = "")
+  if (!identical(used, requested)) {
+    cat("*(Requested: ", paste(format(requested, scientific = FALSE), collapse = ", "),
+        ". Sparse intervals were joined, as JASP does.)*\n", sep = "")
+  }
+  invisible(list(cutoffs = used, requested = requested, Q = Q, Q_df = k - 1L,
+                 fixed = res_fe, random = res_re))
+}
+
 .s2r_helpers_chunk <- function() {
   defs <- vapply(
     c(".s2r_table_to_html", "s2r_render_tables", "s2r_render_model", "s2r_console",
-      ".s2r_rm_sphericity", ".s2r_rm_simple_effects"),
+      ".s2r_rm_sphericity", ".s2r_rm_simple_effects",
+      ".s2r_join_p_intervals", "s2r_selection_models"),
     function(nm) paste0(nm, " <- ", paste(deparse(get(nm)), collapse = "\n")),
     character(1)
   )

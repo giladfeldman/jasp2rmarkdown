@@ -1,6 +1,6 @@
 Package: jasp2rmarkdown
 Title: Convert JASP Analysis Files to Reproducible R Markdown Reports
-Version: 0.2.0
+Version: 0.3.0
 Authors@R: person("Gilad", "Feldman", email = "giladfel@gmail.com",
                   role = c("aut", "cre"), comment = c(ORCID = "0000-0003-2990-8997"))
 Description: Converts JASP .jasp analysis files into reproducible R Markdown reports.
@@ -19,6 +19,7 @@ Imports:
     stringr (>= 1.5.0),
     utils
 Suggests:
+    weightr,
     rmarkdown (>= 2.20),
     broom,
     modelsummary,
